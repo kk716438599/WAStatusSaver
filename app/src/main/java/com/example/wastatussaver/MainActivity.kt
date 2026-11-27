@@ -65,22 +65,69 @@ class MainActivity : ComponentActivity() {
         val db = AppDatabase.getInstance(this)
         setContent {
             MaterialTheme {
-                WAStatusSaverApp(db = db)
+                WAStatusSaverApp(
+    db = db,
+    onLoadSavedUri = { loadSavedFolderUri() },
+    onSaveFolderUri = { uri -> saveFolderUri(uri) }
+)
+
             }
         }
     }
+        private val prefsName = "wa_status_saver_prefs"
+    private val keyStatusUri = "saved_status_folder_uri"
+
+    private fun saveFolderUri(uri: Uri) {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        try {
+            contentResolver.takePersistableUriPermission(uri, flags)
+        } catch (_: SecurityException) {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        getSharedPreferences(prefsName, MODE_PRIVATE)
+            .edit()
+            .putString(keyStatusUri, uri.toString())
+            .apply()
+    }
+
+    private fun loadSavedFolderUri(): Uri? {
+        val saved = getSharedPreferences(prefsName, MODE_PRIVATE)
+            .getString(keyStatusUri, null) ?: return null
+        val uri = Uri.parse(saved)
+        val hasPermission = contentResolver.persistedUriPermissions.any {
+            it.uri == uri && (it.isReadPermission || it.isWritePermission)
+        }
+        return if (hasPermission) uri else null
+    }
+
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WAStatusSaverApp(db: AppDatabase) {
+fun WAStatusSaverApp(
+    db: AppDatabase,
+    onLoadSavedUri: () -> Uri? = { null },
+    onSaveFolderUri: (Uri) -> Unit = {}
+) {
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    var statusFolderUri by remember { mutableStateOf<Uri?>(null) }
+    var statusFolderUri by remember { mutableStateOf(onLoadSavedUri()) }
+
     var statusFiles by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
+     LaunchedEffect(statusFolderUri) {
+     val currentUri = statusFolderUri
+     if (currentUri != null) {
+         statusFiles = withContext(Dispatchers.IO) {
+             StatusHelper.getStatusFiles(context, currentUri)
+         }
+     }
+ }
+
 
     val messages by db.messageDao().getAllMessages().collectAsState(initial = emptyList())
     var senderInput by remember { mutableStateOf("") }
@@ -98,6 +145,8 @@ fun WAStatusSaverApp(db: AppDatabase) {
             } catch (_: SecurityException) {
             }
             statusFolderUri = uri
+            onSaveFolderUri(uri)
+
             scope.launch {
                 statusFiles = withContext(Dispatchers.IO) {
                     StatusHelper.getStatusFiles(context, uri)
@@ -117,7 +166,7 @@ fun WAStatusSaverApp(db: AppDatabase) {
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "برمجة كريم الشرعبي",
+                            text = "برمجة واعداد كريم الشرعبي",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
