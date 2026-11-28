@@ -11,7 +11,7 @@ import java.io.OutputStream
 
 object StatusHelper {
 
-    private val allowedExtensions = listOf(".jpg", ".jpeg", ".png", ".webp", ".mp4")
+    private val allowedExtensions = listOf(".jpg", ".jpeg", ".png", ".webp", ".mp4", ".3gp", ".mkv")
 
     fun getStatusFiles(context: Context, treeUri: Uri): List<DocumentFile> {
         val rootDir = DocumentFile.fromTreeUri(context, treeUri) ?: return emptyList()
@@ -23,24 +23,34 @@ object StatusHelper {
 
         return files
             .filter { file ->
+                if (!file.isFile) return@filter false
                 val name = file.name.orEmpty()
-                file.isFile &&
-                    name.isNotBlank() &&
-                    !name.startsWith(".") &&
-                    allowedExtensions.any { ext -> name.endsWith(ext, ignoreCase = true) }
+                if (name.isBlank() || name.startsWith(".nomedia")) return@filter false
+
+                val mime = file.type.orEmpty().lowercase()
+                val hasMediaMime = mime.startsWith("image/") || mime.startsWith("video/")
+                val hasMediaExt = allowedExtensions.any { ext -> name.endsWith(ext, ignoreCase = true) }
+
+                hasMediaMime || hasMediaExt || mime.isEmpty()
             }
             .sortedByDescending { it.lastModified() }
     }
 
     fun saveStatusToGallery(context: Context, statusFile: DocumentFile): Boolean {
-        val fileName = statusFile.name ?: return false
-        val mimeType = statusFile.type ?: when {
-            fileName.endsWith(".mp4", ignoreCase = true) -> "video/mp4"
-            fileName.endsWith(".png", ignoreCase = true) -> "image/png"
-            fileName.endsWith(".webp", ignoreCase = true) -> "image/webp"
+        val rawName = statusFile.name?.takeIf { it.isNotBlank() } ?: "status_${System.currentTimeMillis()}"
+        val detectedMime = statusFile.type?.takeIf { it.isNotBlank() } ?: when {
+            rawName.endsWith(".mp4", ignoreCase = true) || rawName.endsWith(".3gp", ignoreCase = true) || rawName.endsWith(".mkv", ignoreCase = true) -> "video/mp4"
+            rawName.endsWith(".png", ignoreCase = true) -> "image/png"
+            rawName.endsWith(".webp", ignoreCase = true) -> "image/webp"
             else -> "image/jpeg"
         }
-        val isVideo = mimeType.startsWith("video/")
+
+        val isVideo = detectedMime.startsWith("video/")
+        val finalName = if (rawName.contains(".")) {
+            rawName
+        } else {
+            if (isVideo) "$rawName.mp4" else "$rawName.jpg"
+        }
 
         val resolver = context.contentResolver
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -55,8 +65,8 @@ object StatusHelper {
         }
 
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, finalName)
+            put(MediaStore.MediaColumns.MIME_TYPE, detectedMime)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val subFolder = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
                 put(MediaStore.MediaColumns.RELATIVE_PATH, "$subFolder/WAStatusSaver")
