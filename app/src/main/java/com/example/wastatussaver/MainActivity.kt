@@ -78,7 +78,7 @@ class MainActivity : ComponentActivity() {
         private val prefsName = "wa_status_saver_prefs"
     private val keyStatusUri = "saved_status_folder_uri"
 
-    private fun saveFolderUri(uri: Uri) {
+                                                     private fun saveFolderUri(uri: Uri) {
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
             Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         try {
@@ -101,7 +101,6 @@ class MainActivity : ComponentActivity() {
         }
         return if (hasPermission) uri else null
     }
-
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -111,24 +110,24 @@ fun WAStatusSaverApp(
     onLoadSavedUri: () -> Uri? = { null },
     onSaveFolderUri: (Uri) -> Unit = {}
 ) {
-
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var statusFolderUri by remember { mutableStateOf(onLoadSavedUri()) }
-
     var statusFiles by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
-     LaunchedEffect(statusFolderUri) {
-     val currentUri = statusFolderUri
-     if (currentUri != null) {
-         statusFiles = withContext(Dispatchers.IO) {
-             StatusHelper.getStatusFiles(context, currentUri)
-         }
-     }
- }
 
+    LaunchedEffect(statusFolderUri) {
+        val currentUri = statusFolderUri
+        statusFiles = if (currentUri != null) {
+            withContext(Dispatchers.IO) {
+                StatusHelper.getStatusFiles(context, currentUri)
+            }
+        } else {
+            emptyList()
+        }
+    }
 
     val messages by db.messageDao().getAllMessages().collectAsState(initial = emptyList())
     var senderInput by remember { mutableStateOf("") }
@@ -138,21 +137,8 @@ fun WAStatusSaverApp(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
         if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: SecurityException) {
-            }
-            statusFolderUri = uri
             onSaveFolderUri(uri)
-
-            scope.launch {
-                statusFiles = withContext(Dispatchers.IO) {
-                    StatusHelper.getStatusFiles(context, uri)
-                }
-            }
+            statusFolderUri = uri
         }
     }
 
