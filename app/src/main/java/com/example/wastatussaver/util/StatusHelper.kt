@@ -11,15 +11,25 @@ import java.io.OutputStream
 
 object StatusHelper {
 
+    private val allowedExtensions = listOf(".jpg", ".jpeg", ".png", ".webp", ".mp4")
+
     fun getStatusFiles(context: Context, treeUri: Uri): List<DocumentFile> {
         val rootDir = DocumentFile.fromTreeUri(context, treeUri) ?: return emptyList()
-        return rootDir.listFiles().filter { file ->
-            file.isFile && !file.name.orEmpty().startsWith(".") &&
-                (file.name.orEmpty().endsWith(".jpg", ignoreCase = true) ||
-                    file.name.orEmpty().endsWith(".jpeg", ignoreCase = true) ||
-                    file.name.orEmpty().endsWith(".png", ignoreCase = true) ||
-                    file.name.orEmpty().endsWith(".mp4", ignoreCase = true))
+        val files = try {
+            rootDir.listFiles()
+        } catch (_: Exception) {
+            emptyArray()
         }
+
+        return files
+            .filter { file ->
+                val name = file.name.orEmpty()
+                file.isFile &&
+                    name.isNotBlank() &&
+                    !name.startsWith(".") &&
+                    allowedExtensions.any { ext -> name.endsWith(ext, ignoreCase = true) }
+            }
+            .sortedByDescending { it.lastModified() }
     }
 
     fun saveStatusToGallery(context: Context, statusFile: DocumentFile): Boolean {
@@ -27,6 +37,7 @@ object StatusHelper {
         val mimeType = statusFile.type ?: when {
             fileName.endsWith(".mp4", ignoreCase = true) -> "video/mp4"
             fileName.endsWith(".png", ignoreCase = true) -> "image/png"
+            fileName.endsWith(".webp", ignoreCase = true) -> "image/webp"
             else -> "image/jpeg"
         }
         val isVideo = mimeType.startsWith("video/")
