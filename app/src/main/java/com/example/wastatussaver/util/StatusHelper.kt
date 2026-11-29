@@ -15,25 +15,43 @@ object StatusHelper {
 
     fun getStatusFiles(context: Context, treeUri: Uri): List<DocumentFile> {
         val rootDir = DocumentFile.fromTreeUri(context, treeUri) ?: return emptyList()
-        val files = try {
-            rootDir.listFiles()
+        val collected = mutableListOf<DocumentFile>()
+        collectMediaFiles(rootDir, collected, depth = 0, maxDepth = 2)
+
+        return collected
+            .distinctBy { it.uri.toString() }
+            .sortedByDescending { it.lastModified() }
+    }
+
+    private fun collectMediaFiles(
+        dir: DocumentFile,
+        out: MutableList<DocumentFile>,
+        depth: Int,
+        maxDepth: Int
+    ) {
+        val children = try {
+            dir.listFiles()
         } catch (_: Exception) {
             emptyArray()
         }
 
-        return files
-            .filter { file ->
-                if (!file.isFile) return@filter false
-                val name = file.name.orEmpty()
-                if (name.isBlank() || name.startsWith(".nomedia")) return@filter false
+        for (file in children) {
+            val name = file.name.orEmpty()
+            if (name == ".nomedia") continue
 
+            if (file.isFile) {
+                if (name.isBlank()) continue
                 val mime = file.type.orEmpty().lowercase()
                 val hasMediaMime = mime.startsWith("image/") || mime.startsWith("video/")
                 val hasMediaExt = allowedExtensions.any { ext -> name.endsWith(ext, ignoreCase = true) }
 
-                hasMediaMime || hasMediaExt || mime.isEmpty()
+                if (hasMediaMime || hasMediaExt || mime.isEmpty()) {
+                    out.add(file)
+                }
+            } else if (file.isDirectory && depth < maxDepth) {
+                collectMediaFiles(file, out, depth + 1, maxDepth)
             }
-            .sortedByDescending { it.lastModified() }
+        }
     }
 
     fun saveStatusToGallery(context: Context, statusFile: DocumentFile): Boolean {
