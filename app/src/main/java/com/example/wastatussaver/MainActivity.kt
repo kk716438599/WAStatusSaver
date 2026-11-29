@@ -1,7 +1,13 @@
 package com.example.wastatussaver
+
+import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -59,14 +65,17 @@ import com.example.wastatussaver.util.StatusHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.OutputStream
 
 class MainActivity : ComponentActivity() {
 
     private val prefsName = "wa_status_saver_prefs"
     private val keyStatusUri = "status_folder_uri"
+    private var sharedUriState by mutableStateOf<Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        extractSharedUri(intent)
 
         val db = Room.databaseBuilder(
             applicationContext,
@@ -78,9 +87,31 @@ class MainActivity : ComponentActivity() {
             MaterialTheme {
                 WAStatusSaverApp(
                     db = db,
+                    sharedUri = sharedUriState,
+                    onClearSharedUri = { sharedUriState = null },
                     onLoadSavedUri = { loadSavedFolderUri() },
                     onSaveFolderUri = { uri -> saveFolderUri(uri) }
                 )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractSharedUri(intent)
+    }
+
+    private fun extractSharedUri(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND) {
+            val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (uri != null) {
+                sharedUriState = uri
             }
         }
     }
@@ -110,10 +141,69 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun saveUriToGallery(context: android.content.Context, uri: Uri): Boolean {
+    val resolver = context.contentResolver
+    val mime = resolver.getType(uri)?.lowercase() ?: "image/jpeg"
+    val isVideo = mime.startsWith("video/")
+    val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+        ?: if (isVideo) "mp4" else "jpg"
+    val fileName = "WA_${System.currentTimeMillis()}.$ext"
+
+    val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (isVideo) {
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        } else {
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        }
+    } else {
+        if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    }
+
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+        put(MediaStore.MediaColumns.MIME_TYPE, mime)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val subFolder = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "$subFolder/WAStatusSaver")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+    }
+
+    val itemUri = resolver.insert(collection, values) ?: return false
+
+    return try {
+        val input = resolver.openInputStream(uri) ?: return false
+        val output: OutputStream = resolver.openOutputStream(itemUri) ?: run {
+            input.close()
+            return false
+        }
+
+        input.use { inStream ->
+            output.use { outStream ->
+                inStream.copyTo(outStream)
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val doneValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(itemUri, doneValues, null, null)
+        }
+        true
+    } catch (_: Exception) {
+        resolver.delete(itemUri, null, null)
+        false
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WAStatusSaverApp(
     db: AppDatabase,
+    sharedUri: Uri? = null,
+    onClearSharedUri: () -> Unit = {},
     onLoadSavedUri: () -> Uri? = { null },
     onSaveFolderUri: (Uri) -> Unit = {}
 ) {
@@ -124,6 +214,12 @@ fun WAStatusSaverApp(
     var selectedTab by remember { mutableIntStateOf(0) }
     var statusFolderUri by remember { mutableStateOf(onLoadSavedUri()) }
     var statusFiles by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
+
+    LaunchedEffect(sharedUri) {
+        if (sharedUri != null) {
+            selectedTab = 0
+        }
+    }
 
     LaunchedEffect(statusFolderUri) {
         val currentUri = statusFolderUri
@@ -215,6 +311,37 @@ fun WAStatusSaverApp(
                         .fillMaxSize()
                         .padding(16.dp)
                 ) {
+                    if (sharedUri != null) {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = "تم استقبال وسائط للمشاركة",
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            val saved = withContext(Dispatchers.IO) {
+                                                saveUriToGallery(context, sharedUri)
+                                            }
+                                            snackbarHostState.showSnackbar(
+                                                if (saved) "تم حفظ الوسائط في المعرض بنجاح"
+                                                else "تعذر حفظ الوسائط"
+                                            )
+                                            if (saved) onClearSharedUri()
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("حفظ الوسائط في المعرض")
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+
                     Button(
                         onClick = { folderPickerLauncher.launch(null) },
                         modifier = Modifier.fillMaxWidth()
@@ -255,9 +382,9 @@ fun WAStatusSaverApp(
                     if (statusFiles.isEmpty()) {
                         Text(
                             text = if (statusFolderUri == null) {
-                                "اختر مجلد الحالات لعرض الصور والفيديوهات المتاحة وحفظها."
+                                "اختر مجلد الحالات أو شارك صورة/فيديو إلى التطبيق لحفظه في المعرض."
                             } else {
-                                "المجلد محدد ولكن لا توجد ملفات حالات ظاهرة حالياً. تأكد من مشاهدة حالة في واتساب ثم اضغط تحديث قائمة الحالات."
+                                "المجلد محدد ولكن أندرويد 14 قد يحجب قراءة .Statuses مباشرة؛ يمكنك مشاركة الحالة إلى التطبيق لحفظها فوراً."
                             },
                             style = MaterialTheme.typography.bodyMedium
                         )
