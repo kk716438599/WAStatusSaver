@@ -1,6 +1,7 @@
 package com.example.wastatussaver
 
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -11,6 +12,7 @@ import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
@@ -33,6 +36,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -141,7 +145,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun saveUriToGallery(context: android.content.Context, uri: Uri): Boolean {
+private fun saveUriToGallery(context: Context, uri: Uri): Boolean {
     val resolver = context.contentResolver
     val mime = resolver.getType(uri)?.lowercase() ?: "image/jpeg"
     val isVideo = mime.startsWith("video/")
@@ -214,6 +218,7 @@ fun WAStatusSaverApp(
     var selectedTab by remember { mutableIntStateOf(0) }
     var statusFolderUri by remember { mutableStateOf(onLoadSavedUri()) }
     var statusFiles by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
+    var pickedMediaUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
 
     LaunchedEffect(sharedUri) {
         if (sharedUri != null) {
@@ -235,6 +240,14 @@ fun WAStatusSaverApp(
     val messages by db.messageDao().getAllMessages().collectAsState(initial = emptyList())
     var senderInput by remember { mutableStateOf("") }
     var contentInput by remember { mutableStateOf("") }
+
+    val mediaPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            pickedMediaUris = uris
+        }
+    }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -343,6 +356,24 @@ fun WAStatusSaverApp(
                     }
 
                     Button(
+                        onClick = {
+                            mediaPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AddPhotoAlternate,
+                            contentDescription = null,
+                            modifier = Modifier.padding(end = 8.dp)
+                        )
+                        Text("اختيار صور أو فيديوهات لحفظها في المعرض")
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedButton(
                         onClick = { folderPickerLauncher.launch(null) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -379,12 +410,63 @@ fun WAStatusSaverApp(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    if (pickedMediaUris.isNotEmpty()) {
+                        Text(
+                            text = "الملفات المختارة (${pickedMediaUris.size}):",
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LazyColumn(
+                            modifier = Modifier.weight(1f, fill = false),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(pickedMediaUris, key = { it.toString() }) { mediaUri ->
+                                Card(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = mediaUri.lastPathSegment ?: "ملف وسائط",
+                                            modifier = Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    val saved = withContext(Dispatchers.IO) {
+                                                        saveUriToGallery(context, mediaUri)
+                                                    }
+                                                    snackbarHostState.showSnackbar(
+                                                        if (saved) "تم حفظ الملف في المعرض بنجاح"
+                                                        else "تعذر حفظ الملف"
+                                                    )
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Download,
+                                                contentDescription = "حفظ"
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
                     if (statusFiles.isEmpty()) {
                         Text(
                             text = if (statusFolderUri == null) {
-                                "اختر مجلد الحالات أو شارك صورة/فيديو إلى التطبيق لحفظه في المعرض."
+                                "اضغط اختيار صور أو فيديوهات لحفظها مباشرة في المعرض، أو شارك وسائط إلى التطبيق."
                             } else {
-                                "المجلد محدد ولكن أندرويد 14 قد يحجب قراءة .Statuses مباشرة؛ يمكنك مشاركة الحالة إلى التطبيق لحفظها فوراً."
+                                "مجلد .Statuses في أندرويد 14 قد يظهر فارغاً بسبب قيود النظام؛ استخدم زر اختيار الصور أو الفيديوهات لحفظها مباشرة في المعرض."
                             },
                             style = MaterialTheme.typography.bodyMedium
                         )
